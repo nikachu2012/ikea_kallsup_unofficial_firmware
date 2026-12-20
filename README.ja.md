@@ -1,8 +1,11 @@
-# kallsup-yobikomi
+# ikea_kallsup_unofficial_firmware
 
 [English](README.md)
 
-IKEA の Bluetooth スピーカー KALLSUP を「呼び込み」用のプレーヤーにする、差し替え用のファームウェア。
+IKEA の Bluetooth スピーカー KALLSUP 用の、非公式の差し替えファームウェア。チップメーカーが公開している SDK から一から作った。
+スピーカーのフラッシュを読み出し・保存し・書き込むための道具も入っている。
+
+いまできること: KALLSUP を「呼び込み」用のプレーヤーにする。
 本体のフラッシュに入れた 2 つの音のどちらかを、くり返し鳴らし続ける。Bluetooth もスマホも使わない。電源を入れれば鳴る。
 
 スピーカーの SoC（JL7016C8、AC701N 系）向けに JieLi が公開している SDK に、小さな差分と自前のソース 1 本を足して作る。

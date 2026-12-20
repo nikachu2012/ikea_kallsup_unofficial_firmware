@@ -1,10 +1,13 @@
-# kallsup-yobikomi
+# ikea_kallsup_unofficial_firmware
 
 [日本語](README.ja.md)
 
-Replacement firmware for the IKEA KALLSUP Bluetooth speaker that turns it into a *yobikomi* box:
-a small speaker that plays one of two sound clips over and over, like the looping calls you
-hear at Japanese shop fronts and market stalls. No Bluetooth, no phone: switch it on and it plays.
+Unofficial replacement firmware for the IKEA KALLSUP Bluetooth speaker, built from scratch on the
+chip maker's public SDK, with the tools to read, back up and write the speaker's flash.
+
+What it does now: it turns the speaker into a *yobikomi* box, a small speaker that plays one of
+two sound clips over and over, like the looping calls you hear at Japanese shop fronts and market
+stalls. No Bluetooth, no phone: switch it on and it plays.
 
 It is built from JieLi's public SDK for the speaker's chip (JL7016C8, AC701N family), with a
 small patch and one source file of its own. The SDK, the toolchain and the built binaries are
