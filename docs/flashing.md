@@ -12,6 +12,9 @@ The chip's boot ROM has a USB download mode (UBOOT). It enters it in one of two 
 - **From this firmware:** hold the Sound button while switching on (`--no-key`). Once this
   firmware is on the speaker, the Pico is not needed.
 
+Either way, the computer talks to the chip through a USB cable soldered to the board's test pads.
+The speaker's USB-C port is for charging only: its data pins are not connected to the chip.
+
 In UBOOT the chip shows up as a USB mass-storage device `4c4a:3442` ("BR28 UBOOT1.00").
 `kallsup-flash` loads JieLi's RAM loader into it (through kagaimiq's jl-uboot-tool) and then
 reads and writes the flash.
@@ -110,6 +113,10 @@ With this firmware on the speaker:
 ```sh
 sudo flash/kallsup-flash write build/out/kallsup_yobikomi_dec.bin --no-key
 ```
+
+The Pico is not needed any more: its three wires can be removed (if they stay, keep the Pico
+plugged in). The computer cable on the pads stays: every write goes through it (the USB-C port
+has no data lines).
 
 First unplug the USB-C (charging) cable: while it is in, the chip keeps running in the charging
 state even when the speaker looks off, so System does not restart it and the held Sound button

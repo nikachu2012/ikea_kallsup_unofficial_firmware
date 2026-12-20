@@ -11,6 +11,8 @@ SoC のブート ROM には USB の書き込みモード（UBOOT）がある。�
   最初の 1 回は、基板に Raspberry Pi Pico をつないで送る。
 - **このファームから:** Sound ボタンを押したまま電源を入れる（`--no-key`）。このファームが入っていれば Pico は要らない。
 
+どちらの場合も、PC と SoC は、基板のテストパッドにはんだ付けした USB ケーブルでつなぐ。本体の USB-C は充電専用で、データの端子は SoC につながっていない。
+
 UBOOT に入ると、SoC は USB マスストレージ `4c4a:3442`（「BR28 UBOOT1.00」）として見える。
 `kallsup-flash` は、kagaimiq 氏の jl-uboot-tool を通して JieLi の RAM 用ローダーを送り込み、フラッシュを読み書きする。
 
@@ -100,6 +102,8 @@ sudo flash/kallsup-flash write build/out/kallsup_yobikomi_dec.bin --no-key
 
 先に USB-C（充電）のケーブルを抜いておく。つながっている間は、電源が切れて見えても SoC は充電の状態で動き続けていて、System を押しても起動し直さないので、
 Sound を押していることに気づかない。
+Pico はもう要らない。3 本の線は外してよい（残すなら Pico も PC に挿しておく）。基板のパッドにつないだ PC のケーブルは残す。書き込みはいつもこのケーブル経由（USB-C にはデータ線がない）。
+
 そのうえで、ツールが促したら、電源が切れた状態で Sound を押したまま System を押し（または電池をつなぎ）、そのまま約 2 秒押し続ける。
 押している間 LED は青、UBOOT に入ると消える。`write` の代わりに `verify` にすると、比べるだけで何も書かない。
 

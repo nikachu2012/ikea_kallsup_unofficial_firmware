@@ -54,7 +54,8 @@ SDK、ツールチェーン、ビルドしたバイナリはこのリポジト�
 4. そのダンプと音のファイル 2 つでビルドする（下）。
 5. `sudo flash/kallsup-flash write build/out/kallsup_yobikomi_dec.bin` のあと、電池をつなぎ直す。
 
-それ以降は Pico は要らない。Sound を押したまま電源を入れて、`--no-key` を付ける。
+それ以降は Pico は要らない。パッドにつないだケーブルのまま、Sound を押したまま電源を入れて、`--no-key` を付ける。
+USB-C は充電専用なので、パッドのケーブルは残しておく。
 書き込みは macOS でしか試していない（docs/flashing.ja.md の最後を参照）。
 
 ## ビルド

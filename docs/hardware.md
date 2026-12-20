@@ -35,10 +35,12 @@ Sources: **[notes]** the public board notes
 | PG1 | 7 | LED, blue channel; low = lit | [stock] |
 | PA7 | 26 | feeds the battery-temperature divider (driven high while running) | [stock] |
 | PA8 | 25 | battery-temperature divider, read by the ADC (`AD_CH_PA8`) | [stock] |
-| USB DP / DM | 24 / 23 | test pads `USB_DP1` / `USB_DM1`; the download mode | [test] |
+| USB DP / DM | 24 / 23 | test pads `USB_DP1` / `USB_DM1`; the download mode. Not on the USB-C connector | [test] |
 
-Whether the USB-C connector's data lines reach the SoC has not been checked: the stock firmware
-does not act as a USB device, so plugging it into a computer shows nothing either way.
+The USB-C connector is for charging only: its data pins are not connected to the SoC's USB
+(checked with a meter: no continuity to `USB_DP1`/`USB_DM1`; and with the chip in the download
+mode, a USB-C cable to a Mac did not bring the device up). Reading and writing the flash always
+go through a cable on the pads.
 
 ### LED
 
@@ -124,6 +126,5 @@ This firmware uses the same limits (see [firmware.md](firmware.md)).
 
 ## Not known
 
-- Whether the USB-C data lines reach the SoC (if they do, flashing would not need opening the case).
 - The NTC's real type and the upper resistor (the degrees above are an estimate).
 - The 2.4 GHz scheme the stock firmware uses to link several speakers.

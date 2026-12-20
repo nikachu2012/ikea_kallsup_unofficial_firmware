@@ -64,7 +64,8 @@ The whole procedure, with the wiring, is in **[docs/flashing.md](docs/flashing.m
 4. Build (below) with that dump and two sound files.
 5. `sudo flash/kallsup-flash write build/out/kallsup_yobikomi_dec.bin`, then reconnect the battery.
 
-From then on the Pico is not needed: hold Sound while switching on, and use `--no-key`.
+From then on the Pico is not needed: with the cable on the pads, hold Sound while switching on,
+and use `--no-key`. The USB-C port is for charging only, so the cable on the pads stays.
 Flashing has been done from macOS only (see the notes in docs/flashing.md).
 
 ## Build
