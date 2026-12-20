@@ -1,0 +1,8 @@
+jltech: from kagaimiq/jl-misctools @ 0a5b12db0ef38f3042acffbe2452730a37fd2405 (2025-02-20)
+https://github.com/kagaimiq/jl-misctools (MIT, see LICENSE here)
+firmware/jltech/{crc,cipher,chipkeybin,utils}.py, unmodified (__init__.py is empty, added here).
+sha256:
+d400960a1a80ef993fc0108610173214c78ae4a9708d137ca6c9eb87c58d6a44  crc.py
+3e6112cf8171b6dcbbed738a8c57beda2559fd2bdf8c6e95b995e8a0d124c1f4  cipher.py
+187d23901bbeea3248858211228f54d0401c132e476d8c96cfd52f9fc453e554  chipkeybin.py
+feb40f2b30bc0d7d17e4b96df274c1f5a518e5bdec86548cb2027d875c64529e  utils.py

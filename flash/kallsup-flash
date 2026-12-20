@@ -1,0 +1,215 @@
+#!/bin/bash
+# Read, check and write the KALLSUP's flash through the chip's USB download mode (UBOOT).
+# See docs/flashing.md for the wiring and the whole procedure.
+#
+#   flash/kallsup-flash setup                 Python packages (.venv) and jl-uboot-tool (build/)
+#   flash/kallsup-flash pico                  copy usbkey.py onto the Raspberry Pi Pico
+#   sudo flash/kallsup-flash dump             Pico key, then read the whole flash twice -> backups/
+#   flash/kallsup-flash check IMAGE           offline: is IMAGE a complete, consistent image?
+#   flash/kallsup-flash info IMAGE            offline: chip key and layout of IMAGE
+#   sudo flash/kallsup-flash verify IMAGE [options]   list the 4 KiB sectors that differ (no writes)
+#   sudo flash/kallsup-flash write  IMAGE [options]   back up, write the differing sectors, read back
+#
+# options for verify / write:
+#   --no-key    no Pico: this firmware enters UBOOT itself (hold the Sound button, press the
+#               System button or connect the battery, keep holding about 2 s)
+#   --yes       do not ask to type WRITE
+#   --only A-B  sector range to compare and write (default 0x2000-0xFE000: the boot area below
+#               and the unit's Bluetooth/calibration data above are never touched)
+#   --ignore-drops  Pico key: keep sending even if the power sense line drops (flaky sense wire)
+#
+# IMAGE: raw (encrypted, e.g. a dump or build/out/kallsup_yobikomi_raw.bin) or decrypted
+# (build/out/kallsup_yobikomi_dec.bin); either way it is checked and written encrypted with the
+# chip key stored in the image. A chip with another key is not touched.
+# With the Pico: battery UNPLUGGED at the start; plug it in when the Pico says WAITING.
+# To go back: sudo flash/kallsup-flash write backups/<your dump>.bin
+#
+# SPDX-License-Identifier: MIT
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(dirname "$here")
+venv=$root/.venv
+py=$venv/bin/python
+mpremote=$venv/bin/mpremote
+tool=$root/build/jl-uboot-tool
+out=$root/backups
+export JL_UBOOT_TOOL=$tool
+
+usage() { sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+need_root() {
+  if [[ $EUID -ne 0 ]]; then
+    echo "run with sudo (the OS's disk driver has to be detached from the UBOOT device)"; exit 1
+  fi
+}
+need_setup() {
+  [[ -x $py && -f $tool/jltech/uboot.py ]] || { echo "run first: flash/kallsup-flash setup"; exit 1; }
+}
+pico_port() {
+  "$py" -I -c "
+from serial.tools import list_ports
+print(next((p.device for p in list_ports.comports() if p.vid == 0x2E8A), ''))"
+}
+give_back() {   # files made under sudo belong to the user who ran sudo
+  [[ -n ${SUDO_USER:-} ]] && chown "$SUDO_USER" "$@" 2>/dev/null
+  return 0
+}
+
+cmd=${1:-}
+[[ -n $cmd ]] || usage
+shift
+
+case $cmd in
+setup)
+  # shellcheck source=/dev/null
+  . "$here/jl-uboot-tool.lock"
+  if [[ ! -x $py ]]; then
+    python3 -m venv "$venv" || exit 1
+  fi
+  "$venv/bin/pip" install --quiet -r "$here/requirements.txt" || exit 1
+  if [[ ! -f $tool/jltech/uboot.py ]]; then
+    mkdir -p "$root/build"
+    rm -rf "$tool"
+    git clone --quiet "$JL_UBOOT_TOOL_REPO" "$tool" || exit 1
+    git -C "$tool" checkout --quiet "$JL_UBOOT_TOOL_COMMIT" || exit 1
+    patch -p1 --quiet -d "$tool" < "$here/jl-uboot-tool-macos.patch" || exit 1
+  fi
+  head=$(git -C "$tool" rev-parse HEAD)
+  [[ $head == "$JL_UBOOT_TOOL_COMMIT" ]] || { echo "$tool is at $head, not $JL_UBOOT_TOOL_COMMIT"; exit 1; }
+  give_back -R "$venv" "$root/build"
+  echo "ready: $venv, $tool"
+  exit 0
+  ;;
+pico)
+  need_setup
+  port=$(pico_port)
+  [[ -n $port ]] || { echo "no Raspberry Pi Pico (2e8a) with MicroPython found"; exit 1; }
+  "$mpremote" connect "$port" cp "$here/pico/usbkey.py" :usbkey.py || exit 1
+  echo "usbkey.py is on the Pico at $port"
+  exit 0
+  ;;
+check|info)
+  need_setup
+  image=${1:-}
+  [[ -n $image ]] || usage
+  if [[ $cmd == info ]]; then
+    exec "$py" -I "$here/fwimage.py" info "$image"
+  fi
+  tmp=$(mktemp)
+  "$py" -I "$here/fwimage.py" prepare "$image" "$tmp"; rc=$?
+  rm -f "$tmp"
+  exit $rc
+  ;;
+dump|verify|write) ;;
+*) usage ;;
+esac
+
+image=
+if [[ $cmd != dump ]]; then
+  image=${1:-}
+  [[ -n $image ]] || usage
+  shift
+fi
+yes=0; nokey=0; pdeb=150; only=0x2000-0xFE000
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    --yes) yes=1 ;;
+    --no-key) nokey=1 ;;
+    --ignore-drops) pdeb=100000000 ;;
+    --only) only=${2:-}; [[ -n $only ]] || usage; shift ;;
+    *) echo "unknown option: $1"; usage ;;
+  esac
+  shift
+done
+[[ $cmd == dump && $nokey == 1 ]] && { echo "dump uses the Pico (the stock firmware has no button for UBOOT)"; exit 1; }
+
+need_setup
+need_root
+mkdir -p "$out"
+give_back "$out"
+stamp=$(date +%Y%m%d-%H%M%S)
+
+if [[ $cmd != dump ]]; then
+  [[ -f $image ]] || { echo "no such file: $image"; exit 1; }
+  prepared=$out/write_${stamp}_image.bin    # exactly what gets compared/written
+  backup=$out/flash_${stamp}.bin            # the flash as it was, read just before
+  echo "=== 0: checking the image (no device needed) ==="
+  res=$("$py" -I "$here/fwimage.py" prepare "$image" "$prepared") || { echo "$res"; rm -f "$prepared"; exit 1; }
+  echo "$res"
+  key=$(printf '%s\n' "$res" | sed -n 's/^KEY=//p')
+  [[ -n $key ]] || { echo "no chip key in the image"; rm -f "$prepared"; exit 1; }
+
+  if [[ $cmd == write ]]; then
+    echo
+    echo "This ERASES and REWRITES the sectors in $only that differ from: $image"
+    echo "The flash is read first and kept in $out/ (flash_${stamp}.bin) to go back to."
+    if [[ $yes != 1 ]]; then
+      if [[ ! -t 0 ]]; then
+        echo "cancelled: no terminal to type WRITE in. Add --yes to go ahead."
+        rm -f "$prepared"; exit 1
+      fi
+      read -r -p "Type WRITE to continue: " ans
+      [[ $ans == WRITE ]] || { echo "cancelled"; rm -f "$prepared"; exit 1; }
+    fi
+  fi
+fi
+
+if [[ $nokey == 1 ]]; then
+  echo "=== 1: no Pico: USB-C (charging) cable out, speaker off; hold the Sound button, then press the System button (or connect the battery) ==="
+  echo "    keep holding about 2 s: the LED is blue while held, then goes dark (UBOOT); waiting up to 30 s"
+  tries=120
+else
+  port=$(pico_port)
+  [[ -n $port ]] || { echo "no Raspberry Pi Pico (2e8a) found (with this firmware on the speaker, --no-key works without it)"; rm -f "${prepared:-}"; exit 1; }
+  echo "=== 1: key (battery unplugged now; plug it in when the Pico says WAITING) ==="
+  keylog=$(mktemp)
+  "$mpremote" connect "$port" exec "import usbkey; usbkey.arm(5, sof=False, trigger=8, wait=60, pdeb=$pdeb)" | tee "$keylog"
+  if grep -q -e '^ABORT' -e '^TIMEOUT' "$keylog"; then
+    rm -f "$keylog" "${prepared:-}"; echo "stopped: the Pico did not send the key (see above), nothing was done"; exit 2
+  fi
+  rm -f "$keylog"
+  tries=40
+fi
+
+echo "=== 2: waiting for the UBOOT device ==="
+dev=$(TRIES=$tries "$py" -I - <<'PY'
+import os, time, usb.core
+for _ in range(int(os.environ['TRIES'])):
+    d = usb.core.find(idVendor=0x4C4A)
+    if d is not None:
+        print('usb:%d:%d' % (d.bus, d.address)); break
+    time.sleep(0.25)
+PY
+)
+[[ -n $dev ]] || { echo "no 4c4a device: UBOOT not reached this time, nothing was done; run it again"; rm -f "${prepared:-}"; exit 2; }
+echo "UBOOT at $dev"
+
+# open it once here, so that a real error is shown (the tool's own open loop hides it)
+(cd "$tool" && "$py" -c "
+from scsiio import SCSIDev
+d = SCSIDev('$dev'); print('mass-storage interface claimed'); d.close()") || { rm -f "${prepared:-}"; exit 3; }
+
+if [[ $cmd == dump ]]; then
+  f1=$out/kallsup_${stamp}_1.bin
+  f2=$out/kallsup_${stamp}_2.bin
+  echo "=== 3: reading the flash (1 MiB) twice ==="
+  (cd "$tool" && "$py" jluboottool.py --device "$dev" "read 0 0x100000 $f1" "read 0 0x100000 $f2")
+  give_back "$f1" "$f2"
+  sha() { "$py" -I -c "import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], 'rb').read()).hexdigest())" "$1" 2>/dev/null; }
+  h1=$(sha "$f1")
+  h2=$(sha "$f2")
+  if [[ -n $h1 && $h1 == "$h2" ]]; then
+    rm -f "$f2"
+    mv "$f1" "$out/kallsup_${stamp}.bin"
+    echo "RESULT: both reads match: $out/kallsup_${stamp}.bin (sha256 $h1)"
+    echo "Keep this file: it is the way back to the stock firmware, and the build needs it."
+    exit 0
+  fi
+  echo "RESULT: the two reads differ or are missing ($f1, $f2): run it again"
+  exit 4
+fi
+
+echo "=== 3: $cmd ==="
+"$py" -I "$here/jlflash.py" --device "$dev" --expect-key "$key" --backup "$backup" --only "$only" "$cmd" "$prepared"
+rc=$?
+give_back "$prepared" "$backup"
+exit $rc

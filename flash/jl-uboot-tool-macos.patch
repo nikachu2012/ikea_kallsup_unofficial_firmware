@@ -1,0 +1,288 @@
+diff --git a/jldevfind.py b/jldevfind.py
+index 136da1c..197d1b4 100644
+--- a/jldevfind.py
++++ b/jldevfind.py
+@@ -49,6 +49,11 @@ def find_jl_devices(venfilter=None):
+                 devpaths.append(words[0])
+         '''
+ 
++    elif sys.platform == 'darwin':
++        # added for the KALLSUP project: only JieLi-VID USB devices are probed
++        from scsiio.macport import list_candidate_paths
++        devpaths = list_candidate_paths()
++
+     else:
+         raise NotImplemented('Platform %s is not supported (yet)' % sys.platform)
+ 
+@@ -76,6 +81,11 @@ def find_jl_devices(venfilter=None):
+             pass
+ 
+         except PermissionError:
++            if sys.platform == 'darwin':
++                print('\n%s: permission denied (run with sudo)' % path)
++
++        except OSError:
++            # macOS port: device vanished / no MSC interface / USB error while probing
+             pass
+ 
+     return devs
+diff --git a/scsiio/__init__.py b/scsiio/__init__.py
+index 81c0043..dc23537 100755
+--- a/scsiio/__init__.py
++++ b/scsiio/__init__.py
+@@ -6,5 +6,9 @@ if sys.platform == 'win32':
+ elif sys.platform == 'linux':
+     from scsiio.linuxport import SCSIDev
+ 
++elif sys.platform == 'darwin':
++    # added for the KALLSUP project: USB BOT pass-through via pyusb (needs sudo)
++    from scsiio.macport import SCSIDev
++
+ else:
+     raise ImportError("Platform '%s' is not supported (yet)" % sys.platform)
+diff --git b/scsiio/macport.py b/scsiio/macport.py
+new file mode 100644
+index 0000000..591f8ad
+--- /dev/null
++++ b/scsiio/macport.py
+@@ -0,0 +1,240 @@
++"""
++macOS backend for scsiio: SCSI pass-through over USB Mass Storage Bulk-Only Transport (BOT)
++using pyusb/libusb, since macOS has no SG_IO equivalent for USB disks.
++
++Device paths look like:
++    usb:<bus>:<address>     e.g. usb:2:5
++    usb:<vid>:<pid>         e.g. usb:4c4a:4c4a   (hex; first match)
++
++macOS's own mass-storage driver grabs the interface, so it has to be detached,
++which libusb only allows as root: run the tool with sudo.
++
++Added for the KALLSUP project (not part of upstream jl-uboot-tool).
++"""
++
++from scsiio.common import *
++import struct
++
++import usb.core
++import usb.util
++
++JL_VID = 0x4C4A
++
++CBW_SIGNATURE = 0x43425355  # 'USBC'
++CSW_SIGNATURE = 0x53425355  # 'USBS'
++
++MSC_CLASS = 0x08
++MSC_SUBCLASS_SCSI = 0x06
++MSC_PROTOCOL_BOT = 0x50
++
++TIMEOUT_MS = 5000
++
++
++def _find_msc_interface(dev):
++    cfg = dev.get_active_configuration()
++    for intf in cfg:
++        if (intf.bInterfaceClass == MSC_CLASS
++                and intf.bInterfaceSubClass == MSC_SUBCLASS_SCSI
++                and intf.bInterfaceProtocol == MSC_PROTOCOL_BOT):
++            return intf
++    return None
++
++
++def _resolve(path):
++    if not path.startswith('usb:'):
++        raise FileNotFoundError('macOS paths look like usb:<bus>:<addr> or usb:<vid>:<pid>, got %r' % path)
++
++    a, b = path[4:].split(':')
++
++    # vid:pid when either part is 4 hex digits, otherwise bus:address (decimal)
++    if len(a) == 4 or len(b) == 4:
++        vid, pid = int(a, 16), int(b, 16)
++        dev = usb.core.find(idVendor=vid, idProduct=pid)
++    else:
++        bus, addr = int(a), int(b)
++        dev = usb.core.find(custom_match=lambda d: d.bus == bus and d.address == addr)
++
++    if dev is None:
++        raise FileNotFoundError('No USB device at %s' % path)
++    return dev
++
++
++def list_candidate_paths():
++    """
++    Paths of USB devices that may be JieLi disks. Restricted to the JieLi VID on purpose:
++    probing means detaching macOS's driver, which must never happen to an unrelated disk.
++    """
++    paths = []
++    for dev in usb.core.find(find_all=True, idVendor=JL_VID):
++        paths.append('usb:%d:%d' % (dev.bus, dev.address))
++    return paths
++
++
++class SCSIDev(SCSIDevBase):
++    """
++    SCSI Generic I/O device implementation for macOS (USB BOT via libusb)
++    """
++
++    def open(self, path=None):
++        if path is None:
++            path = self.path
++
++        self.dev = _resolve(path)
++
++        intf = _find_msc_interface(self.dev)
++        if intf is None:
++            usb.util.dispose_resources(self.dev)
++            raise FileNotFoundError('%s has no USB mass storage (SCSI/BOT) interface' % path)
++
++        self.ifnum = intf.bInterfaceNumber
++        self.detached = False
++
++        try:
++            if self.dev.is_kernel_driver_active(self.ifnum):
++                self.dev.detach_kernel_driver(self.ifnum)
++                self.detached = True
++        except usb.core.USBError as e:
++            usb.util.dispose_resources(self.dev)
++            if e.errno == 13 or 'Access denied' in str(e):
++                raise PermissionError('Cannot detach the macOS disk driver: run with sudo') from e
++            raise
++        except NotImplementedError:
++            pass
++
++        usb.util.claim_interface(self.dev, self.ifnum)
++
++        self.ep_out = usb.util.find_descriptor(intf, custom_match=lambda e:
++            usb.util.endpoint_type(e.bmAttributes) == usb.util.ENDPOINT_TYPE_BULK and
++            usb.util.endpoint_direction(e.bEndpointAddress) == usb.util.ENDPOINT_OUT)
++        self.ep_in = usb.util.find_descriptor(intf, custom_match=lambda e:
++            usb.util.endpoint_type(e.bmAttributes) == usb.util.ENDPOINT_TYPE_BULK and
++            usb.util.endpoint_direction(e.bEndpointAddress) == usb.util.ENDPOINT_IN)
++
++        if self.ep_out is None or self.ep_in is None:
++            self.close()
++            raise FileNotFoundError('%s: bulk endpoints not found' % path)
++
++        self.tag = 1
++        self.is_open = True
++
++    def close(self):
++        if getattr(self, 'dev', None) is None:
++            self.is_open = False
++            return
++
++        try:
++            usb.util.release_interface(self.dev, self.ifnum)
++        except Exception:
++            pass
++
++        # The macOS disk driver is deliberately not re-attached: it would try to mount the
++        # 0-byte UBOOT disk and pop up an "Initialize?" dialog. Re-plugging restores it.
++
++        usb.util.dispose_resources(self.dev)
++        self.dev = None
++        self.is_open = False
++
++    # ---------------------------------------------------------------- BOT
++
++    def _reset_recovery(self):
++        # Bulk-Only Mass Storage Reset, then clear both halts (BOT spec 5.3.4)
++        try:
++            self.dev.ctrl_transfer(0x21, 0xFF, 0, self.ifnum, None, TIMEOUT_MS)
++        except usb.core.USBError:
++            pass
++        for ep in (self.ep_in, self.ep_out):
++            try:
++                self.dev.clear_halt(ep)
++            except usb.core.USBError:
++                pass
++
++    def _read_csw(self, tag):
++        for attempt in range(2):
++            try:
++                raw = bytes(self.ep_in.read(13, TIMEOUT_MS))
++                break
++            except usb.core.USBError as e:
++                if attempt == 0 and (e.errno == 32 or 'Pipe error' in str(e)):
++                    self.dev.clear_halt(self.ep_in)
++                    continue
++                raise
++        if len(raw) != 13:
++            self._reset_recovery()
++            raise SCSIException('Bad CSW length %d' % len(raw))
++
++        sig, rtag, residue, status = struct.unpack('<IIIB', raw)
++        if sig != CSW_SIGNATURE or rtag != tag:
++            self._reset_recovery()
++            raise SCSIException('Bad CSW (sig %08x, tag %d != %d)' % (sig, rtag, tag))
++        return residue, status
++
++    def _transport(self, cdb, data_out, data_in_len):
++        tag = self.tag
++        self.tag = (self.tag + 1) & 0xFFFFFFFF or 1
++
++        if data_out:
++            dlen, flags = len(data_out), 0x00
++        elif data_in_len:
++            dlen, flags = data_in_len, 0x80
++        else:
++            dlen, flags = 0, 0x00
++
++        cdb = bytes(cdb)
++        if len(cdb) > 16:
++            raise ValueError('CDB longer than 16 bytes')
++
++        cbw = struct.pack('<IIIBBB', CBW_SIGNATURE, tag, dlen, flags, 0, len(cdb)) + cdb.ljust(16, b'\0')
++        # A STALL on the very first CBW was seen right after UBOOT enumerated (2026-12-19, the
++        # macOS disk driver had probably touched it first): reset recovery, then send it again.
++        # A second STALL becomes a SCSIException, which JL_MSCDevice.open() retries.
++        for attempt in range(2):
++            try:
++                self.ep_out.write(cbw, TIMEOUT_MS)
++                break
++            except usb.core.USBError as e:
++                if not (e.errno == 32 or 'Pipe error' in str(e)):
++                    raise
++                self._reset_recovery()
++                if attempt == 1:
++                    raise SCSIException('CBW stalled twice') from e
++
++        data = b''
++        try:
++            if data_out:
++                self.ep_out.write(bytes(data_out), TIMEOUT_MS)
++            elif data_in_len:
++                data = bytes(self.ep_in.read(data_in_len, TIMEOUT_MS))
++        except usb.core.USBError as e:
++            if e.errno == 32 or 'Pipe error' in str(e):  # STALL in the data phase: clear it, CSW still follows
++                self.dev.clear_halt(self.ep_out if data_out else self.ep_in)
++            else:
++                raise
++
++        residue, status = self._read_csw(tag)
++        return data, residue, status
++
++    def execute(self, cdb, data_out, data_in, max_sense_len=32, return_sense_buffer=False):
++        if data_out and data_in:
++            raise NotImplementedError('Bidirectional transfers are not supported')
++
++        data, residue, status = self._transport(cdb, data_out, len(data_in) if data_in else 0)
++
++        sense = b''
++
++        if status == 2:  # phase error
++            self._reset_recovery()
++            raise SCSIException('Phase error (CSW status 2)')
++
++        if status == 1:  # command failed: fetch sense data
++            sense_len = min(max_sense_len, 252)
++            sdata, _, sstatus = self._transport(b'\x03\x00\x00\x00' + bytes([sense_len]) + b'\x00', None, sense_len)
++            sense = sdata
++            raise SCSIException('Command failed (CSW status 1)'
++                                + ('\nSense looks like this:\n' + sense.hex('.') if sense else ''))
++
++        if data_in is not None and data:
++            data_in[:len(data)] = data
++
++        if return_sense_buffer:
++            return residue, sense
++        return residue

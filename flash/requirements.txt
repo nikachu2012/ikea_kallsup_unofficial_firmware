@@ -1,0 +1,8 @@
+# kallsup-flash (python3 -m venv .venv; .venv/bin/pip install -r flash/requirements.txt)
+pyusb          # UBOOT over USB (needs libusb: brew install libusb)
+pyserial       # finding the Pico
+mpremote       # talking to the Pico's MicroPython
+pyyaml         # jl-uboot-tool
+crcmod         # jl-uboot-tool, jltech
+pycryptodomex  # jl-uboot-tool
+tqdm           # jl-uboot-tool

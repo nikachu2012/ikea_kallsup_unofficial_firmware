@@ -1,0 +1,14 @@
+# What scripts/build.sh fetches (sourced by the shell). Nothing of these is in this repository.
+
+# JieLi AC701N soundbox SDK, release V1.4.2 (branch sdk_1.4.2), from JieLi's own GitLab
+# (anonymous read access; no licence file; not redistributed here).
+# Do not use copies of the SDK from other places: some add an authorization check (lib_cpu.a,
+# app_main_init) that keeps the firmware from starting on chips not sold through that channel.
+SDK_REPO=https://gitlab.zh-jieli.com/soundbox/novisualization/ac701n_soundbox_sdk.git
+SDK_COMMIT=69ff45e74b88f94e357a9927bb5ad9d57fdb2f7d
+SDK_SUBDIR=sdk
+
+# JieLi Linux toolchain (x86-64 Linux; runs in a linux/amd64 container)
+TOOLCHAIN_URL=https://pkgman.jieliapp.com/s/linux-toolchain
+TOOLCHAIN_NAME=jieli-linux-toolchains-20260730.1
+TOOLCHAIN_SHA256=a1545cddbc451a06bac43eb5cd96d831470c42a97c5c0b1f98879a20fc7647bd

@@ -1,0 +1,6 @@
+# What "kallsup-flash setup" fetches (sourced by the shell). Not in this repository: it also
+# holds JieLi's RAM loader binaries (data/loaderblobs), which are not ours to redistribute.
+# kagaimiq/jl-uboot-tool, MIT. jl-uboot-tool-macos.patch adds a macOS backend (USB mass storage
+# pass-through with pyusb) and is applied on top.
+JL_UBOOT_TOOL_REPO=https://github.com/kagaimiq/jl-uboot-tool.git
+JL_UBOOT_TOOL_COMMIT=adb3f18889e88ac512ce0a3c4d8cc3d3cb30696a

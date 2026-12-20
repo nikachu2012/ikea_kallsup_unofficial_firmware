@@ -1,0 +1,351 @@
+--- a/Makefile
++++ b/Makefile
+@@ -663,6 +663,7 @@
+ 	apps/soundbox/task_manager/rtc/rtc.c \
+ 	apps/soundbox/task_manager/rtc/virtual_rtc.c \
+ 	apps/soundbox/task_manager/sleep/sleep.c \
++	apps/soundbox/task_manager/yobikomi/yobikomi.c \
+ 	apps/soundbox/task_manager/spdif/hdmi_cec_drv.c \
+ 	apps/soundbox/task_manager/spdif/spdif.c \
+ 	apps/soundbox/task_manager/task_key.c \
+--- a/apps/soundbox/app_main.c
++++ b/apps/soundbox/app_main.c
+@@ -120,6 +120,12 @@
+             app_live_iis_task();
+             app_task_exit_ok();
+             break;
++#if TCFG_APP_YOBIKOMI_EN
++        case APP_YOBIKOMI_TASK:
++            app_yobikomi_task();
++            app_task_exit_ok();
++            break;
++#endif
+         }
+         app_task_clear_key_msg();//清理按键消息
+         //检查整理VM
+@@ -131,6 +137,10 @@
+ {
+     log_info("app_main \n");
+ 
++#if TCFG_APP_YOBIKOMI_EN
++    yobikomi_boot();    /* battery just connected: stay off; Sound button held: USB download mode */
++#endif
++
+ #if TCFG_UNISOUND_ENABLE
+     unisound_init();
+ #endif
+--- a/apps/soundbox/include/app_task.h
++++ b/apps/soundbox/include/app_task.h
+@@ -23,6 +23,7 @@
+     APP_RCSP_ACTION_TASK  = 14,
+     APP_LIVE_MIC_TASK   = 15,
+     APP_LIVE_IIS_TASK = 16,
++    APP_YOBIKOMI_TASK = 17,
+     APP_TASK_MAX_INDEX,
+ };
+ 
+@@ -87,6 +88,8 @@
+ extern void app_poweroff_task();
+ extern void app_poweron_task();
+ extern void app_sleep_task();
++extern void app_yobikomi_task(void);
++extern void yobikomi_boot(void);
+ extern void app_live_mic_task(void);
+ extern void app_rcsp_task(void);
+ extern void app_live_iis_task(void);
+--- a/apps/soundbox/task_manager/task_key.c
++++ b/apps/soundbox/task_manager/task_key.c
+@@ -74,6 +74,7 @@
+ extern const u16 spdif_key_io_table[KEY_IO_NUM_MAX][KEY_EVENT_MAX];
+ extern const u16 idle_key_io_table[KEY_IO_NUM_MAX][KEY_EVENT_MAX];
+ extern const u16 live_mic_key_io_table[KEY_IO_NUM_MAX][KEY_EVENT_MAX];
++extern const u16 yobikomi_key_io_table[KEY_IO_NUM_MAX][KEY_EVENT_MAX];
+ /***********************************************************
+  *				iokey table 映射管理
+  ***********************************************************/
+@@ -107,6 +108,9 @@
+     [APP_LIVE_MIC_TASK]	= live_mic_key_io_table,
+ #endif
+     [APP_IDLE_TASK] 	= idle_key_io_table,
++#if TCFG_APP_YOBIKOMI_EN
++    [APP_YOBIKOMI_TASK] = yobikomi_key_io_table,
++#endif
+ };
+ 
+ u16 iokey_event_to_msg(u8 cur_task, struct key_event *key)
+--- a/apps/soundbox/task_manager/power_on/power_on.c
++++ b/apps/soundbox/task_manager/power_on/power_on.c
+@@ -86,6 +86,8 @@
+     }
+ #elif WIRELESS_1t4_EN
+     app_task_switch_to(APP_LINEIN_TASK);
++#elif TCFG_APP_YOBIKOMI_EN
++    app_task_switch_to(APP_YOBIKOMI_TASK);
+ #elif TCFG_USB_APPLE_DOCK_EN //苹果iap协议使用pc模式
+     app_task_switch_to(APP_PC_TASK);
+ #elif TCFG_APP_BT_EN
+--- a/apps/soundbox/task_manager/bt/bt_event_fun.c
++++ b/apps/soundbox/task_manager/bt/bt_event_fun.c
+@@ -2635,6 +2635,13 @@
+ void sys_enter_soft_poweroff(void *priv)
+ {
+     if (priv == NULL) {
++        if (app_var.goto_poweroff_flag) {
++            return;
++        }
++        /* app_poweroff_task does nothing unless the flag is set (as the Bluetooth version does) */
++        app_var.goto_poweroff_flag = 1;
++        app_var.goto_poweroff_cnt = 0;
++        app_var.goto_poweroff_mode = 0;
+         app_task_switch_to(APP_POWEROFF_TASK);
+     } else if (priv == (void *)1) {
+         log_info("cpu_reset!!!\n");
+@@ -2642,5 +2649,15 @@
+     }
+ }
+ 
++/* app_common.c refers to these also without Bluetooth */
++u8 get_cur_wireless_trans_mode(void)
++{
++    return 0;
++}
+ 
++void set_cur_wireless_trans_mode(u8 mode)
++{
++}
++
++
+ #endif
+--- a/apps/soundbox/power_manage/app_power_manage.c
++++ b/apps/soundbox/power_manage/app_power_manage.c
+@@ -163,6 +163,8 @@
+ #endif
+         soft_poweroff_mode(1);  ///强制关机
+         sys_enter_soft_poweroff(NULL);
++#elif TCFG_APP_YOBIKOMI_EN
++        sys_enter_soft_poweroff(NULL);  /* battery empty: switch off instead of idling */
+ #else
+         void app_entry_idle() ;
+         app_entry_idle() ;
+--- a/apps/soundbox/board/br28/board_jl701n_demo/board_jl701n_demo_cfg.h
++++ b/apps/soundbox/board/br28/board_jl701n_demo/board_jl701n_demo_cfg.h
+@@ -21,23 +21,25 @@
+ //*********************************************************************************//
+ //                                  app 配置                                       //
+ //*********************************************************************************//
+-#define TCFG_APP_BT_EN			            1
+-#define TCFG_APP_MUSIC_EN			        1
+-#define TCFG_APP_LINEIN_EN					1
++#define TCFG_APP_BT_EN			            0
++#define TCFG_APP_MUSIC_EN			        0
++#define TCFG_APP_LINEIN_EN					0
+ #define TCFG_APP_FM_EN					    0
+-#define TCFG_APP_PC_EN					    1
++#define TCFG_APP_PC_EN					    0
+ #define TCFG_APP_RTC_EN					    0
+-#define TCFG_APP_RECORD_EN				    1
++#define TCFG_APP_RECORD_EN				    0
+ #define TCFG_APP_SPDIF_EN                   0
+ #define TCFG_APP_FM_EMITTER_EN              0
+ #define TCFG_APP_LIVE_MIC_EN				0
+ #define TCFG_APP_LIVE_IIS_EN                0
++#define TCFG_APP_YOBIKOMI_EN                1   // KALLSUP yobikomi: endless loop of two sound files
++#define ALL_KEY_EVENT_CLICK_ONLY            1   // KALLSUP yobikomi: report each click at once (key_driver.c), no double clicks
+ 
+ 
+ //*********************************************************************************//
+ //                                 UART配置                                        //
+ //*********************************************************************************//
+-#define TCFG_UART0_ENABLE					ENABLE_THIS_MOUDLE                     //串口打印模块使能
++#define TCFG_UART0_ENABLE					DISABLE_THIS_MOUDLE                     //串口打印模块使能
+ #define TCFG_UART0_RX_PORT					NO_CONFIG_PORT                         //串口接收脚配置（用于打印可以选择NO_CONFIG_PORT）
+ #define TCFG_UART0_TX_PORT  				IO_PORTA_04                            //串口发送脚配置
+ #define TCFG_UART0_BAUDRATE  				1000000                                //串口波特率配置
+@@ -78,7 +80,7 @@
+ //                                 USB 配置                                        //
+ //*********************************************************************************//
+ #define TCFG_PC_ENABLE						TCFG_APP_PC_EN//PC模块使能
+-#define TCFG_UDISK_ENABLE					ENABLE_THIS_MOUDLE//U盘模块使能
++#define TCFG_UDISK_ENABLE					DISABLE_THIS_MOUDLE//U盘模块使能
+ #define TCFG_HOST_AUDIO_ENABLE				0//ENABLE_THIS_MOUDLE
+ #define TCFG_HID_HOST_ENABLE				DISABLE_THIS_MOUDLE
+ #define TCFG_OTG_USB_DEV_EN                 BIT(0)//USB0 = BIT(0)  USB1 = BIT(1)
+@@ -123,7 +125,7 @@
+ //*********************************************************************************//
+ //                                  SD 配置                                        //
+ //*********************************************************************************//
+-#define TCFG_SD0_ENABLE						ENABLE_THIS_MOUDLE                    //SD0模块使能
++#define TCFG_SD0_ENABLE						DISABLE_THIS_MOUDLE                    //SD0模块使能
+ #define TCFG_SD0_DAT_MODE					1               //线数设置，1：一线模式  4：四线模式
+ #define TCFG_SD0_DET_MODE					SD_CLK_DECT     //SD卡检测方式
+ #define TCFG_SD0_DET_IO                     IO_PORTB_03     //当检测方式为IO检测可用
+@@ -186,13 +188,13 @@
+ //*********************************************************************************//
+ //                                 iokey 配置                                      //
+ //*********************************************************************************//
+-#define TCFG_IOKEY_ENABLE					DISABLE_THIS_MOUDLE //是否使能IO按键
++#define TCFG_IOKEY_ENABLE					ENABLE_THIS_MOUDLE //是否使能IO按键
+ 
+ #define TCFG_IOKEY_POWER_CONNECT_WAY		ONE_PORT_TO_LOW    //按键一端接低电平一端接IO
+ #define TCFG_IOKEY_POWER_ONE_PORT			IO_PORTB_01        //IO按键端口
+ 
+ #define TCFG_IOKEY_PREV_CONNECT_WAY			ONE_PORT_TO_LOW  //按键一端接低电平一端接IO
+-#define TCFG_IOKEY_PREV_ONE_PORT			IO_PORTB_00
++#define TCFG_IOKEY_PREV_ONE_PORT			IO_PORTG_08
+ 
+ #define TCFG_IOKEY_NEXT_CONNECT_WAY 		ONE_PORT_TO_LOW  //按键一端接低电平一端接IO
+ #define TCFG_IOKEY_NEXT_ONE_PORT			IO_PORTB_02
+@@ -200,7 +202,7 @@
+ //*********************************************************************************//
+ //                                 adkey 配置                                      //
+ //*********************************************************************************//
+-#define TCFG_ADKEY_ENABLE                   ENABLE_THIS_MOUDLE  //是否使能AD按键
++#define TCFG_ADKEY_ENABLE                   DISABLE_THIS_MOUDLE  //是否使能AD按键
+ #define TCFG_ADKEY_PORT                     IO_PORTB_01         //AD按键端口(需要注意选择的IO口是否支持AD功能)
+ /*AD通道选择，需要和AD按键的端口相对应:
+     AD_CH_PA1    AD_CH_PA3    AD_CH_PA4    AD_CH_PA5
+@@ -298,14 +300,14 @@
+ //*********************************************************************************//
+ 
+ /*PA*/
+-#define TCFG_AUDIO_DAC_PA_PORT				NO_CONFIG_PORT
++#define TCFG_AUDIO_DAC_PA_PORT				IO_PORTA_01  // KALLSUP: the amplifier's CTRL (found on the unit)
+ 
+ //>>>>>Audio_DAC配置
+ #define TCFG_AUDIO_DAC_ENABLE				ENABLE_THIS_MOUDLE
+ #define AUDIO_DAC_IO_ENABLE                 DISABLE_THIS_MOUDLE
+ 
+ #define TCFG_SUPPORT_MIC_CAPLESS            DISABLE_THIS_MOUDLE
+-#define TCFG_MIC_CAPLESS_ENABLE				ENABLE_THIS_MOUDLE
++#define TCFG_MIC_CAPLESS_ENABLE				DISABLE_THIS_MOUDLE
+ #define TCFG_MIC1_CAPLESS_ENABLE            DISABLE_THIS_MOUDLE
+ 
+ /*
+@@ -331,7 +333,7 @@
+ | DAC_MODE_H2_SINGLE | 单声道  LP-AGND   | 单声道  RP-AGND   | 立声道 L:LP-AGND R:RP-AGND |      单声道  LP-RP      |
+ +--------------------+-------------------+-------------------+----------------------------+-------------------------+
+ */
+-#define TCFG_AUDIO_DAC_CONNECT_MODE         DAC_OUTPUT_LR
++#define TCFG_AUDIO_DAC_CONNECT_MODE         DAC_OUTPUT_MONO_LR_DIFF
+ 
+ /*
+          DAC模式选择
+@@ -342,7 +344,7 @@
+ #define DAC_MODE_H2_DIFF         (4)  // 高压2档差分模式, 适用于高功率差分PA音箱, 输出幅度 0~5Vpp  , VDDIO >= 3.3V
+ #define DAC_MODE_H2_SINGLE       (5)  // 高压2档单端模式, 适用于高功率单端PA音箱, 输出幅度 0~2.5Vpp, VDDIO >= 3.3V
+ */
+-#define TCFG_AUDIO_DAC_MODE           	DAC_MODE_H2_SINGLE
++#define TCFG_AUDIO_DAC_MODE           	DAC_MODE_L_SINGLE   // KALLSUP: LP-RP into the amplifier (gain ~14); H2 drives it far into clipping
+ 
+ /*
+  *DAC 位宽(bit width)配置
+@@ -432,15 +434,15 @@
+ 
+ //使用内部mic_ldo供电(有上拉电阻可配)
+ #if (TCFG_AUDIO_MIC_PWR_CTL & MIC_PWR_FROM_MIC_BIAS)
+-#define TCFG_AUDIO_MIC0_BIAS_EN             ENABLE_THIS_MOUDLE/*Port:PA2*/
+-#define TCFG_AUDIO_MIC1_BIAS_EN             ENABLE_THIS_MOUDLE/*Port:PA4*/
+-#define TCFG_AUDIO_MIC2_BIAS_EN             ENABLE_THIS_MOUDLE/*Port:PG7*/
+-#define TCFG_AUDIO_MIC3_BIAS_EN             ENABLE_THIS_MOUDLE/*Port:PG5*/
++#define TCFG_AUDIO_MIC0_BIAS_EN             DISABLE_THIS_MOUDLE/*Port:PA2*/
++#define TCFG_AUDIO_MIC1_BIAS_EN             DISABLE_THIS_MOUDLE/*Port:PA4*/
++#define TCFG_AUDIO_MIC2_BIAS_EN             DISABLE_THIS_MOUDLE/*Port:PG7*/
++#define TCFG_AUDIO_MIC3_BIAS_EN             DISABLE_THIS_MOUDLE/*Port:PG5*/
+ #endif/*MIC_PWR_FROM_MIC_BIAS*/
+ 
+ //使用内部mic_ldo供电(Port:PA0)
+ #if (TCFG_AUDIO_MIC_PWR_CTL & MIC_PWR_FROM_MIC_LDO)
+-#define TCFG_AUDIO_MIC_LDO_EN               ENABLE_THIS_MOUDLE
++#define TCFG_AUDIO_MIC_LDO_EN               DISABLE_THIS_MOUDLE
+ #endif/*MIC_PWR_FROM_MIC_LDO*/
+ /*>>MIC电源管理配置结束*/
+ 
+@@ -564,9 +566,9 @@
+ //                                  充电参数配置                                   //
+ //*********************************************************************************//
+ //是否支持芯片内置充电
+-#define TCFG_CHARGE_ENABLE					DISABLE_THIS_MOUDLE
++#define TCFG_CHARGE_ENABLE					ENABLE_THIS_MOUDLE    // KALLSUP yobikomi: the battery charges from USB-C through the chip's charger
+ //是否支持开机充电
+-#define TCFG_CHARGE_POWERON_ENABLE			DISABLE
++#define TCFG_CHARGE_POWERON_ENABLE			ENABLE                // KALLSUP yobikomi: and keeps charging while it plays
+ //是否支持拔出充电自动开机功能
+ #define TCFG_CHARGE_OFF_POWERON_NE			DISABLE
+ /*充电截止电压可选配置*/
+@@ -878,8 +880,8 @@
+ //*********************************************************************************//
+ #define TCFG_USER_TWS_ENABLE                	  0   //tws功能使能
+ #define TCFG_USER_BLE_ENABLE                	  0   //BLE功能使能
+-#define TCFG_USER_BT_CLASSIC_ENABLE         	  1   //经典蓝牙功能使能
+-#define TCFG_BT_SUPPORT_AAC                 	  1   //AAC格式支持
++#define TCFG_USER_BT_CLASSIC_ENABLE         	  0   //经典蓝牙功能使能
++#define TCFG_BT_SUPPORT_AAC                 	  0   //AAC格式支持
+ #define TCFG_BT_SUPPORT_LHDC                 	  0   //LHDC格式支持
+ #define TCFG_USER_EMITTER_ENABLE           	 	  0   //emitter功能使能
+ #define TCFG_BT_SNIFF_ENABLE                	  1   //bt sniff 功能使能
+@@ -1050,15 +1052,15 @@
+ //解码格式使能配置(Decode Format Config)
+ #define TCFG_DEC_MP3_ENABLE                 ENABLE
+ #define TCFG_DEC_WTGV2_ENABLE				ENABLE
+-#define TCFG_DEC_G729_ENABLE                ENABLE
+-#define TCFG_DEC_WMA_ENABLE					ENABLE
++#define TCFG_DEC_G729_ENABLE                DISABLE
++#define TCFG_DEC_WMA_ENABLE					DISABLE
+ #define TCFG_DEC_WAV_ENABLE					ENABLE
+ #define TCFG_DEC_FLAC_ENABLE				DISABLE
+ #define TCFG_DEC_APE_ENABLE					DISABLE
+-#define TCFG_DEC_M4A_ENABLE					ENABLE
+-#define TCFG_DEC_ALAC_ENABLE				ENABLE
+-#define TCFG_DEC_AMR_ENABLE					ENABLE
+-#define TCFG_DEC_DTS_ENABLE					ENABLE
++#define TCFG_DEC_M4A_ENABLE					DISABLE
++#define TCFG_DEC_ALAC_ENABLE				DISABLE
++#define TCFG_DEC_AMR_ENABLE					DISABLE
++#define TCFG_DEC_DTS_ENABLE					DISABLE
+ #define TCFG_DEC_G726_ENABLE			    DISABLE
+ #define TCFG_DEC_MIDI_ENABLE			    DISABLE
+ #define TCFG_DEC_MTY_ENABLE					DISABLE
+--- a/apps/soundbox/board/br28/board_jl701n_demo/board_jl701n_demo.c
++++ b/apps/soundbox/board/br28/board_jl701n_demo/board_jl701n_demo.c
+@@ -248,12 +248,7 @@
+         .key_type.one_io.port = TCFG_IOKEY_PREV_ONE_PORT,
+         .key_value = 1,
+     },
+-
+-    {
+-        .connect_way = TCFG_IOKEY_NEXT_CONNECT_WAY,
+-        .key_type.one_io.port = TCFG_IOKEY_NEXT_ONE_PORT,
+-        .key_value = 2,
+-    },
++    /* KALLSUP: two buttons only (PB1 System/power, PG8 Sound) */
+ };
+ const struct iokey_platform_data iokey_data = {
+     .enable = TCFG_IOKEY_ENABLE,                              //是否使能IO按键
+--- a/cpu/br28/audio_dec/audio_dec_tone.c
++++ b/cpu/br28/audio_dec/audio_dec_tone.c
+@@ -449,14 +449,25 @@
+         }
+ 
+ #if SYS_DIGVOL_GROUP_EN
++#if TCFG_APP_YOBIKOMI_EN
++        extern const u16 yb_vol_list[];
++#endif
+         audio_dig_vol_param temp_digvol_param = {
++#if TCFG_APP_YOBIKOMI_EN
++            .vol_start = app_audio_get_volume(APP_AUDIO_STATE_WTONE),  // the tones are the programme here: start at its volume
++#else
+             .vol_start = get_max_sys_vol(),
++#endif
+             .vol_max =  get_max_sys_vol(),
+             .ch_total = 2,
+             .fade_en = 0,   //提示音不能淡入淡出
+             .fade_points_step = 5,
+             .fade_gain_step = 10,
++#if TCFG_APP_YOBIKOMI_EN
++            .vol_list = (u16 *)yb_vol_list,     // 3 dB a level (task_manager/yobikomi/yobikomi.c)
++#else
+             .vol_list = NULL,
++#endif
+             .bit_wide = global_bit_wide,
+         };
+ 
